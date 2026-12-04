@@ -88,7 +88,7 @@ def _resolve_supabase_config():
     return SUPABASE_URL, SUPABASE_KEY
 
 
-def _sb_request(endpoint: str, method: str = "GET", payload=None, params: dict = None, extra_headers: dict = None):
+def _sb_request(endpoint: str, method: str = "GET", payload=None, params: dict = None, extra_headers: dict = None, timeout: int = 15):
     """Supabase REST API (HTTPS / 443ポート) に対して同期HTTPリクエストを発行する。"""
     url, key = _resolve_supabase_config()
     if not url or not key:
@@ -114,7 +114,7 @@ def _sb_request(endpoint: str, method: str = "GET", payload=None, params: dict =
 
     req = urllib.request.Request(full_url, data=data_bytes, headers=req_headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8")
             if not body:
                 return None
@@ -1121,25 +1121,13 @@ def delete_draft(draft_id="current_game"):
 #  スキーマ初期化 & 互換性ブリッジ
 # ==============================================================================
 
-def check_connectivity() -> bool:
-    """Supabaseへの通信可否を確認し、接続可能なら True、不可なら False を返す。
-    REST API（HTTPS / 443ポート）を最優先で確認し、学内Wi-Fiや外出先でも即座に判定する。
-    """
+def check_connectivity(timeout: int = 3) -> bool:
+    """Supabase REST API への通信可否を短タイムアウトで確認し、接続可能なら True、不可なら False を返す。"""
     try:
-        res = _sb_request("rule_templates?select=rule_id&limit=1", method="GET")
-        if res is not None:
-            return True
+        res = _sb_request("rule_templates?select=rule_id&limit=1", method="GET", timeout=timeout)
+        return res is not None
     except Exception:
-        pass
-
-    if psycopg2 is not None and REMOTE_DB_KWARGS:
-        try:
-            conn = get_connection()
-            conn.close()
-            return True
-        except Exception:
-            pass
-    return False
+        return False
 
 
 def init_db():
@@ -1442,6 +1430,60 @@ def mark_as_synced(game_id=None):
             c.execute("UPDATE games SET is_synced = 1 WHERE sync_target = 1")
 
 
+def pull_masters_from_remote():
+    """リモート（Supabase）のマスタ4テーブルを読み取り専用（GETのみ）で取得し、ローカルへ反映する。"""
+    if not IS_LOCAL:
+        return {"members": 0, "groups": 0, "rules": 0}
+
+    r_mems = _sb_fetch_all("members", select="member_id,member_name,is_guest,is_archived,created_at")
+    r_groups = _sb_fetch_all("groups", select="group_id,display_id,group_name,default_rule_id,is_archived")
+    r_gms = _sb_fetch_all("group_memberships", select="group_id,member_id,joined_at")
+    r_rules = _sb_fetch_all("rule_templates", select="rule_id,name,kind,version,config_json,is_archived")
+
+    with _local_db() as conn:
+        lc = conn.cursor()
+        for m in r_mems:
+            lc.execute("""
+                INSERT INTO members (member_id, member_name, is_guest, is_archived, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (member_id) DO UPDATE SET
+                    member_name = excluded.member_name,
+                    is_archived = excluded.is_archived
+            """, (m["member_id"], m["member_name"], int(m.get("is_guest", 0)), int(m.get("is_archived", 0)), str(m.get("created_at", ""))))
+
+        for g in r_groups:
+            lc.execute("""
+                INSERT INTO groups (group_id, display_id, group_name, default_rule_id, is_archived)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (group_id) DO UPDATE SET
+                    group_name = excluded.group_name,
+                    default_rule_id = excluded.default_rule_id,
+                    is_archived = excluded.is_archived
+            """, (g["group_id"], g["display_id"], g["group_name"], g.get("default_rule_id", "preset_m_league"), int(g.get("is_archived", 0))))
+
+        for gm in r_gms:
+            lc.execute("""
+                INSERT INTO group_memberships (group_id, member_id, joined_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (group_id, member_id) DO NOTHING
+            """, (gm["group_id"], gm["member_id"], str(gm.get("joined_at", ""))))
+
+        for r in r_rules:
+            cfg_str = json.dumps(r["config_json"], ensure_ascii=False) if isinstance(r["config_json"], dict) else str(r["config_json"])
+            lc.execute("""
+                INSERT INTO rule_templates (rule_id, name, kind, version, config_json, is_archived)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (rule_id) DO UPDATE SET
+                    name = excluded.name,
+                    kind = excluded.kind,
+                    version = excluded.version,
+                    config_json = excluded.config_json,
+                    is_archived = excluded.is_archived
+            """, (r["rule_id"], r["name"], r.get("kind", "official"), int(r.get("version", 1)), cfg_str, int(r.get("is_archived", 0))))
+
+    return {"members": len(r_mems), "groups": len(r_groups), "rules": len(r_rules)}
+
+
 def sync_masters():
     """マスタデータ（members, groups, memberships, rule_templates）の双方向マージを REST API 経由で行う。"""
     if not IS_LOCAL:
@@ -1543,9 +1585,9 @@ def sync_masters():
     return {"members": len(r_mems), "groups": len(r_groups), "rules": len(r_rules)}
 
 
-def pull_games_from_remote():
-    """リモート（Supabase）の対局データを全件取得し、ローカルSQLiteへ完全同期・洗替する。
-    ※ローカル限定対局（sync_target = 0）は維持される。
+def pull_games_from_remote(auto_backup: bool = True):
+    """リモート（Supabase）の対局データを全件取得し、ローカルSQLiteへ安全に取り込む（リモート無変更）。
+    ※ローカル限定対局（sync_target = 0）およびローカル未送信の編集済み対局（sync_target = 1 AND is_synced = 0）は上書き保護される。
     """
     if not IS_LOCAL:
         return 0
@@ -1575,12 +1617,21 @@ def pull_games_from_remote():
     for y in remote_yakuman:
         yakuman_by_game.setdefault(str(y["game_id"]), []).append(y)
 
+    if auto_backup:
+        backup_local_db_snapshot()
+
     pulled_count = 0
     with _local_db() as conn:
         lc = conn.cursor()
 
+        # ローカル側で未送信の変更を持つ対局IDは Pull による上書きから保護する
+        lc.execute("SELECT game_id FROM games WHERE sync_target = 1 AND is_synced = 0")
+        protected_unsynced_gids = {str(row[0]) for row in lc.fetchall()}
+
         for g in remote_games:
             gid = str(g["game_id"])
+            if gid in protected_unsynced_gids:
+                continue
 
             raw_played_at = g.get("played_at", "")
             if hasattr(raw_played_at, "strftime"):
@@ -1850,10 +1901,17 @@ def push_games_to_remote(game_ids=None):
     return pushed_count
 
 
+def pull_backup_from_remote():
+    """リモート（Supabase）へ一切書き込まず、マスタと対局データをローカルSQLiteへバックアップ取得する（Pull専用）。"""
+    masters_res = pull_masters_from_remote()
+    pulled = pull_games_from_remote(auto_backup=True)
+    return {"pulled": pulled, "masters": masters_res}
+
+
 def sync_all():
-    """マスタ同期 → 全件Pull → 選択的Push を順次実行する統合同期関数。"""
+    """マスタ同期 → 全件Pull（未送信保護あり） → 選択的Push を順次実行する統合同期関数。"""
     masters_res = sync_masters()
-    pulled = pull_games_from_remote()
+    pulled = pull_games_from_remote(auto_backup=True)
     pushed = push_games_to_remote()
     return {"pulled": pulled, "pushed": pushed, "masters": masters_res}
 

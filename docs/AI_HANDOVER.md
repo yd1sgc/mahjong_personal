@@ -23,14 +23,16 @@
    - `tests/test_interruption_recovery.py` がこれらを自動検証しているため、対局状態や画面遷移を変更した際は本テストを絶対に落とさないこと。
 
 # Current Status
-- 新DB構造（第3正規形・UUID v7・完全縦持ち）への移行ブランチ `feature/app-v2-migration` を作成し、全5フェーズの移行が完全完了。
-- **Phase 1 完了**: `src/database2.py` の新スキーマ専用リファクタリング・不可分トランザクション化完了（コミット: `0b5831d`）。
-- **Phase 2 完了**: 対局進行・保存層のハードコード完全撤廃と不可分トランザクション保存APIへの一本化完了（コミット: `f16d23a`）。
-- **Phase 3 完了**: 成績集計層（`src/views/stats.py`, `src/calc.py`）のスパゲッティコード（約250行）全廃、正規化SQL集計（`get_game_stats_summary`, `get_round_stats_summary`, `get_results_data`）およびUUID完全対応完了（コミット: `8437e06`）。
-- **Phase 4 完了**: 分散ハイブリッド同期エンジン（マスタ完全同一・対局選択的Push・全件Pull・オンラインバックアップ保護）の実装、対局開始時の同期チェックボックス設置、データ管理UI刷新、全テスト刷新により `python tests/run_tests.py` の **全38件 PASS（0 failed）** を達成（コミット: `631926d`）。
-- **Phase 5 完了**: リモートDB（Supabase PostgreSQL）向け追従マイグレーションSQL（`migrations/supabase_migration_v2.sql`）の策定完了。
+- 現行ブランチは `main`。新DB構造（第3正規形・UUID v7・完全縦持ち）への移行（Phase 1〜5）は完了済み。
+- 本アプリは別Webアプリ移行後の「オフライン（Wi-Fi無し環境）予備記録」および「データバックアップ用」として運用中。
 
 # TODO (Next Actions)
+- [x] オフライン予備記録・バックアップ用途向けリファクタリング（案A: Pull/Push分離）
+  - [x] `app.py`: 完全ローカルデフォルト化、`secrets.toml` 不在時の例外回避、起動時ブロッキング通信チェック廃止
+  - [x] `src/database2.py`: `pull_masters_from_remote` / `pull_backup_from_remote`（リモート無変更）新設、Pull時のローカル未送信（`is_synced=0`）上書き保護、`check_connectivity` 短タイムアウト化
+  - [x] `src/views/data_manage.py`: SQLite DBファイル直接ダウンロード・スナップショット作成追加、Pull（バックアップ取得）とPush（未送信送信）のUI分離、下部「戻る」ボタン遷移先修正
+  - [x] `tests/test_supabase_sync.py`: REST API モックへの移行修復および Pull保護・ReadOnlyバックアップ・インターロック・オフライン起動の検証テスト拡充
+  - [x] 全テスト（`tests/run_tests.py`）0 failed 確認（69 passed, 0 failed）、オフライン状態での Streamlit 描画確認、`README.md` / `AI_HANDOVER.md` 同期
 - [x] 誤同期テストデータ（2026-09-18 オッチャン、リョウト、マサキ、ユウダイ 各+0.0pt）のローカル・リモート完全削除
   - [x] src/database2.py の delete_game に yakuman_records 削除追加
   - [x] ローカルおよびオンラインからの該当 game_id 特定と削除実行（物理バックアップ自動退避含む）
@@ -80,6 +82,8 @@
   - [x] tests/run_tests.py の実行確認（全件PASS）
 
 # Changelog (Recent History)
+- 2026-12-04: オフライン（Wi-Fi無し環境）予備記録およびデータバックアップ用途向けにリファクタリング（案A: Pull/Push分離）を実施。(1) `app.py`: デフォルト完全ローカル起動化、`st.secrets` 例外安全化、起動時のブロッキング通信チェック（最大23秒待ち）を廃止。(2) `src/database2.py`: リモート無変更のバックアップ専用取得API（`pull_masters_from_remote`, `pull_backup_from_remote`）を新設、Pull時にローカル未送信（`sync_target=1 AND is_synced=0`）の対局を上書き保護および事前自動スナップショット取得を追加、`check_connectivity` を短タイムアウト（3秒）REST API 単独判定へ簡素化。(3) `src/views/data_manage.py`: SQLite DBファイルの直接ダウンロード・手動スナップショット退避ボタンを追加、Pull（バックアップ取得）とPush（未送信対局送信）の操作を分離、下部「戻る」ボタンの遷移先バグ（`setup`→`home`）を修正。(4) `tests/test_supabase_sync.py`: 旧 `psycopg2` モックにより全滅していた4テストを REST API モックへ修復し、Pull未送信保護・ReadOnlyバックアップ・Push前ゼロサムインターロック・オフライン疎通チェックの4テストを追加。`tests/run_tests.py` 全69件 ALL PASS（0 failed）およびオフライン環境での Streamlit 画面描画（Home / DataManage / Stats）を確認。
+- 2026-09-24: コミット `ff8d92e` にて、対局編集環境の整備・役満引継ぎ・Supabase REST API同期移行およびPush前安全性インターロックを実装。
 - 2026-09-18: 誤同期テストデータ（2026-09-18 オッチャン、リョウト、マサキ、ユウダイ 各+0.0pt、game_id: `f30c5a5d-3672-4056-86da-df973ac5d368`）をローカルDBおよびオンラインDB（Supabase）から完全削除。(1) `src/database2.py`: `delete_game` 関数に `yakuman_records` 削除処理を追加。(2) ローカルDB事前スナップショット（`archive/db/backup_before_edit_20260918_230917.db`）を自動作成。(3) ローカル・リモート双方の当該ゲームレコードおよび子レコード（participants, rounds, round_seats）を不可分削除（残存0件確認）。tests/run_tests.py 全65件 ALL PASS を確認。
 - 2026-09-18: タイムゾーン混在（Mixed timezones detected）によるパース不具合を修正。(1) `src/database2.py`: `clean_datetime_series` ヘルパーを新設し、`get_games_data` および `get_results_data` でタイムゾーン表記（`+00:00`, `Z` 等）を除去して一貫した naive datetime にパース、`pull_games_from_remote` でローカル保存時に `played_at` を `YYYY-MM-DD HH:MM:SS` に正規化。(2) `src/views/stats.py`: 未同期一覧の日時パースを `clean_datetime_series` へ統一。(3) `tests/test_supabase_sync.py`: タイムゾーン混在日時の Pull および DataFrame 取得がクラッシュしないテスト（`test_mixed_timezones_pull_and_query_safety`）を追加。tests/run_tests.py 全65件 ALL PASS を確認。
 - 2026-09-18: pull_games_from_remote における Decimal 型バインド不具合を修正。(1) `src/database2.py`: `sqlite3.register_adapter(Decimal, float)` を登録し、`game_participants` 挿入時の `point` 列および各数値列を明示的に型キャスト。(2) `tests/test_supabase_sync.py`: モックに Decimal 型を設定し Pull 処理の型適応を自動検証。tests/run_tests.py 全64件 ALL PASS を確認。

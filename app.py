@@ -19,12 +19,14 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-is_local_mode = os.getenv("MAHJONG_FORCE_LOCAL") == "1" or st.secrets.get("local_mode", False)
+# オフライン予備記録・バックアップ用途のため、明示的に "0" 指定されない限り常にローカルSQLiteモードで起動する
+is_local_mode = os.getenv("MAHJONG_FORCE_LOCAL", "1") != "0"
 default_local_path = os.path.join(os.path.dirname(__file__), "local_mahjong_v2_new.db")
 local_db_path = os.getenv("MAHJONG_LOCAL_DB_PATH", default_local_path) if is_local_mode else None
+
 try:
     remote_db_kwargs = dict(st.secrets["database"])
-except KeyError:
+except Exception:
     remote_db_kwargs = None
 
 try:
@@ -190,8 +192,7 @@ if "db_initialized" not in st.session_state:
         db.init_db()
     st.session_state["db_initialized"] = True
 
-if is_local_mode and "online" not in st.session_state:
-    st.session_state["online"] = db.check_connectivity()
+# 起動時のブロッキング通信チェックは行わない（Wi-Fi無し環境での即起動を保証）
 if not is_local_mode:
     st.session_state["online"] = True
 

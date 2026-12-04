@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, time
 import pandas as pd
 import streamlit as st
@@ -23,15 +24,39 @@ def show_data_manage():
 
     if db.IS_LOCAL:
         pending = db.get_pending_count()
-        if not st.session_state.get("online", True):
-            st.warning(f"オフラインモード。未同期の試合: {pending}件")
-        elif pending > 0:
-            st.info(f"未同期の試合が {pending}件 あります。")
+        if pending > 0:
+            st.info(f"未送信のオフライン記録が {pending}件 あります（「オンライン同期」タブから送信できます）。")
 
-    tab1, tab2, tab3, tab4 = st.tabs(["エクスポート", "CSV取込", "データ編集・削除", "同期"])
+    tab1, tab2, tab3, tab4 = st.tabs(["エクスポート・バックアップ", "CSV取込", "データ編集・削除", "オンライン同期"])
 
-    # ── TAB 1: エクスポート ─────────────────────────────────────
+    # ── TAB 1: エクスポート・バックアップ ────────────────────────
     with tab1:
+        if db.IS_LOCAL and db.SQLITE_PATH and os.path.exists(db.SQLITE_PATH):
+            st.subheader("SQLiteデータベース バックアップ")
+            st.caption("ローカル正本DBファイルをそのまま保存・退避できます（オフライン環境でも利用可能）。")
+            db_size_kb = os.path.getsize(db.SQLITE_PATH) / 1024.0
+            ts_name = datetime.now().strftime("%Y%m%d_%H%M%S")
+            b_col1, b_col2 = st.columns(2)
+            with b_col1:
+                with open(db.SQLITE_PATH, "rb") as f:
+                    db_bytes = f.read()
+                st.download_button(
+                    f"DBファイルをダウンロード ({db_size_kb:.0f} KB)",
+                    data=db_bytes,
+                    file_name=f"mahjong_backup_{ts_name}.db",
+                    mime="application/x-sqlite3",
+                    type="primary",
+                    use_container_width=True,
+                )
+            with b_col2:
+                if st.button("ローカルにスナップショット退避 (archive/db/)", use_container_width=True, key="dm_manual_snapshot"):
+                    try:
+                        saved_path = db.backup_local_db_snapshot()
+                        st.success(f"スナップショットを作成しました: {os.path.basename(saved_path)}")
+                    except Exception as e:
+                        st.error(f"スナップショット作成に失敗しました: {e}")
+            st.divider()
+
         st.subheader("CSVエクスポート")
         st.caption("全対局一覧および全局座席別実績データをダウンロードしてバックアップできます。")
 
@@ -67,7 +92,7 @@ def show_data_manage():
     with tab2:
         st.subheader("CSVファイル取込")
         if not db.IS_LOCAL:
-            st.warning("⚠️ CSVファイル取込は、正本であるローカル端末（PC環境）でのみ実行できます。")
+            st.warning("CSVファイル取込は、正本であるローカル端末（PC環境）でのみ実行できます。")
         else:
             st.caption("形式: game_id, date, p1_name, p1_score, p2_name, p2_score, p3_name, p3_score, p4_name, p4_score（ヘッダーなし）")
 
@@ -113,7 +138,7 @@ def show_data_manage():
     with tab3:
         st.subheader("データ編集・削除")
         if not db.IS_LOCAL:
-            st.warning("⚠️ データの削除・局修正・基本情報編集は、正本であるローカル端末（PC環境）でのみ実行できます。")
+            st.warning("データの削除・局修正・基本情報編集は、正本であるローカル端末（PC環境）でのみ実行できます。")
         else:
             df_games = db.get_games_data()
             if df_games.empty:
@@ -141,7 +166,7 @@ def show_data_manage():
                 # ① 試合データの削除
                 if action_mode == "① 試合データの削除":
                     row = df_games[df_games['game_id'] == sel_id].iloc[0]
-                    st.warning("⚠️ この試合をローカル端末から削除します。（※操作直前に自動バックアップが作成されます）")
+                    st.warning("この試合をローカル端末から削除します。（※操作直前に自動バックアップが作成されます）")
                     for i in range(1, 5):
                         rank = int(row.get(f'p{i}_rank', i))
                         st.write(f"{rank}位: {row[f'p{i}_name']}  {int(row[f'p{i}_score']):,}点")
@@ -173,7 +198,7 @@ def show_data_manage():
                         st.write("#### 試合基本情報の修正")
                         is_detail_game = (game_dict.get("game_mode") == "detail" and bool(game_dict.get("rounds")))
                         if is_detail_game:
-                            st.info("ℹ️ この試合には局ごとの詳細記録が存在します。局ごとの点数や和了者を変更したい場合は「② 過去対局の局修正」をご利用ください。")
+                            st.info("この試合には局ごとの詳細記録が存在します。局ごとの点数や和了者を変更したい場合は「② 過去対局の局修正」をご利用ください。")
 
                         # 日時編集
                         cur_played_at = str(game_dict.get("played_at", ""))
@@ -276,9 +301,9 @@ def show_data_manage():
                             st.success("試合の基本情報（日時・メンバー・最終持ち点・着順・pt）を不可分更新しました。")
                             st.rerun()
 
-    # ── TAB 4: 同期 ─────────────────────────────────────────────
+    # ── TAB 4: オンライン同期（バックアップPull / 選択的Push 分離）──
     with tab4:
-        st.subheader("オンライン（Supabase）との双方向同期")
+        st.subheader("オンライン（Supabase）バックアップ・同期")
         if not db.IS_LOCAL:
             st.info("同期機能はローカル端末での起動時のみ使用できます。")
         else:
@@ -295,27 +320,51 @@ def show_data_manage():
             with c_s3:
                 st.metric("同期済み", f"{synced}件")
 
-            st.caption("※メンバー・グループ・ルールは常に双方向で自動マージされます。ローカルで修正した対局はオンライン側にも上書き送信されます。")
+            st.caption("オフライン時はローカル記録のみ利用できます。Wi-Fi接続後にバックアップ取得（Pull）や未送信データの送信（Push）を実行してください。")
+
+            if st.button("オンライン接続テスト（タイムアウト3秒）", use_container_width=True, key="dm_check_conn"):
+                if db.check_connectivity(timeout=3):
+                    st.success("オンライン（Supabase）へ接続可能です。")
+                else:
+                    st.warning("オフライン、またはSupabase接続設定が未構成のため接続できません。")
 
             st.divider()
 
-            if st.session_state.get("online", True):
-                if st.button("🔄 今すぐ全体同期を実行する（Pull & Push）", type="primary", use_container_width=True):
-                    try:
-                        res = db.sync_all()
-                        st.cache_data.clear()
-                        st.success(f"同期完了！ オンラインから {res.get('pulled', 0)}件 取得、オンラインへ {res.get('pushed', 0)}件 送信しました。")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"同期に失敗しました: {e}")
-            else:
-                st.info("オンライン接続時に同期を実行してください。")
+            st.write("#### 1. バックアップ取得（Pullのみ・リモート無変更）")
+            st.caption("メインのWebアプリ（Supabase）の最新データをローカルSQLiteへ取得します。リモート側は一切書き換えません。ローカルの未送信記録は上書き保護されます。")
+            if st.button("オンラインから最新バックアップを取得（Pullのみ）", type="primary", use_container_width=True, key="dm_pull_only"):
+                try:
+                    res = db.pull_backup_from_remote()
+                    st.cache_data.clear()
+                    st.success(f"バックアップ取得完了: オンラインから {res.get('pulled', 0)}件 の対局をローカルへ反映しました（事前スナップショット保存済み）。")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"バックアップ取得に失敗しました: {e}")
+
+            st.divider()
+
+            st.write("#### 2. オフライン記録の送信（未送信のみPush）")
+            st.caption("Wi-Fi無し環境で記録・編集した未送信の対局のみをオンライン（Supabase）へ送信します。送信前にゼロサム・恒等式チェックとローカルバックアップを自動実行します。")
+            if st.button(
+                f"未送信の対局（{pending_push}件）をオンラインへ送信（Push）",
+                disabled=(pending_push == 0),
+                use_container_width=True,
+                key="dm_push_only",
+            ):
+                try:
+                    db.sync_masters()
+                    pushed = db.push_games_to_remote()
+                    st.cache_data.clear()
+                    st.success(f"送信完了: {pushed}件 の対局をオンラインへ反映しました。")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"送信に失敗しました: {e}")
 
             if pending_push > 0:
-                if st.button("未送信データを送信スキップ（完了扱い）にする", use_container_width=True):
+                if st.button("未送信データを送信スキップ（完了扱い）にする", use_container_width=True, key="dm_mark_synced"):
                     db.mark_as_synced()
                     st.cache_data.clear()
                     st.success("未送信データを送信完了扱いに更新しました。")
                     st.rerun()
 
-    st.button("戻る", use_container_width=True, on_click=_set_view, args=("setup",))
+    st.button("ホームに戻る", use_container_width=True, key="data_bottom_home", on_click=_set_view, args=("home",))
