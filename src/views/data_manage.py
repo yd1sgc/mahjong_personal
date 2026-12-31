@@ -103,7 +103,7 @@ def show_data_manage():
                 sel_rule_id = st.selectbox("適用ルール", list(rule_opts.keys()),
                                            format_func=lambda x: rule_opts[x], key="csv_rule_sel")
                 sel_template = next((r for r in rule_tmps if r["rule_id"] == sel_rule_id), None) if rule_tmps else None
-                rule_cfg_for_import = sel_template.get("config_json", {}) if sel_template else {}
+                rule_cfg_for_import = sel_template.get("config", sel_template.get("config_json", {})) if sel_template else {}
                 if isinstance(rule_cfg_for_import, str):
                     try:
                         rule_cfg_for_import = json.loads(rule_cfg_for_import)
@@ -263,15 +263,18 @@ def show_data_manage():
                         total_score = sum(score_inputs)
                         expected_total = rule_cfg.get("basic", {}).get("init_score", 25000) * 4
                         is_zero_sum = (total_score == expected_total)
+                        has_dup_members = (len({p["member_id"] for p in new_parts_input}) != 4)
 
                         st.write("---")
+                        if has_dup_members:
+                            st.error("参加者4名に同じメンバーが重複しています。異なる4名を選択してください。")
                         if not is_zero_sum:
                             st.error(f"持ち点合計: {total_score:,}点（規定の {expected_total:,}点 ゼロサムを満たしていません。保存できません）")
                         else:
                             st.success(f"持ち点合計: {total_score:,}点（ゼロサム確認済み）")
 
                             # 着順・pt再計算プレビュー
-                            sorted_parts = sorted(new_parts_input, key=lambda x: x["final_score"], reverse=True)
+                            sorted_parts = sorted(new_parts_input, key=lambda x: (-x["final_score"], x["seat"]))
                             st.write("**新素点による確定着順・精算ptプレビュー**")
                             prev_cols = st.columns(4)
                             for rank, sp in enumerate(sorted_parts, start=1):
@@ -285,7 +288,7 @@ def show_data_manage():
                                         delta=f"{calc_pt:+.1f}pt"
                                     )
 
-                        allow_save = is_zero_sum
+                        allow_save = is_zero_sum and not has_dup_members
                         if is_detail_game:
                             confirm_detail_override = st.checkbox(
                                 "局履歴と最終素点の差異が発生することを了承し、基本情報を強制上書きする",

@@ -224,7 +224,7 @@ def show_stats():
         st.caption("連勝記録（2連勝以上）")
         streak_data = []
         for p in real_members:
-            p_ranks = df_results[df_results["name"] == p].sort_values("game_id")["rank"]
+            p_ranks = df_results[df_results["name"] == p].sort_values(["date", "game_id"])["rank"]
             max_streak = cur = 0
             for rank in p_ranks:
                 if rank == 1:
@@ -289,7 +289,7 @@ def show_stats():
         for _, row in df_unsynced.iterrows():
             players = sorted(
                 [(row[f'p{i}_rank'], row[f'p{i}_name'], row[f'p{i}_score'],
-                  calc.calc_special_point(row[f'p{i}_score'], row[f'p{i}_rank']))
+                  float(row[f'p{i}_point']) if pd.notna(row.get(f'p{i}_point')) else calc.calc_special_point(row[f'p{i}_score'], row[f'p{i}_rank']))
                  for i in range(1, 5)],
                 key=lambda x: x[0]
             )

@@ -235,24 +235,27 @@ def show_simple_input():
         st.rerun()
         return
 
-    st.caption("4人の合計が100,000点になるよう入力してください")
+    r_config = st.session_state.get("current_rule_config") or {}
+    init_score_val = r_config.get("basic", {}).get("init_score", r_config.get("init_score", INIT_SCORE))
+    expected_total = int(init_score_val) * 4
+
+    st.caption(f"4人の合計が{expected_total:,}点になるよう入力してください")
 
     scores = {}
     for p in players:
         scores[p] = st.number_input(p, value=0, step=100, key=f"simple_{p}")
 
     total = sum(scores.values())
-    remainder = 100000 - total
+    remainder = expected_total - total
     st.caption(f"合計: {total:,}点　　残り: {remainder:,}点")
 
-    ok = (total == 100000)
+    ok = (total == expected_total)
     c1, c2 = st.columns(2)
     with c1:
         if st.button("記録する", type="primary", disabled=not ok,
                      use_container_width=True):
-            sorted_p = sorted(players, key=lambda p: scores[p], reverse=True)
-            date_str = datetime.now().strftime("%Y-%m-%d")
-            r_config = st.session_state.get("current_rule_config")
+            sorted_p = sorted(players, key=lambda p: (-scores[p], players.index(p)))
+            date_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             
             group_id = st.session_state.get("current_group_id", "all")
             groups = cache_utils.get_groups()

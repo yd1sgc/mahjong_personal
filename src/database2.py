@@ -663,14 +663,32 @@ def update_game_basic_info(game_id: str, played_at: str, participants: list) -> 
     if len(participants) != 4:
         raise ValueError(f"対局参加者は4名必須です (現在: {len(participants)}名)")
 
+    member_ids = [str(p.get("member_id", "")) for p in participants]
+    if len(set(member_ids)) != 4:
+        raise ValueError("参加者4名に同一メンバーが重複しています")
+
+    ph = "?" if IS_LOCAL else "%s"
+    expected_total = 100000
+    with _db() as conn:
+        c = conn.cursor()
+        c.execute(f"SELECT rule_config_snapshot FROM games WHERE game_id = {ph}", (str(game_id),))
+        row = c.fetchone()
+        if row and row[0]:
+            try:
+                rule_cfg = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+            except Exception:
+                rule_cfg = {}
+            if isinstance(rule_cfg, dict):
+                init_score = rule_cfg.get("basic", {}).get("init_score", rule_cfg.get("init_score", 25000))
+                expected_total = int(init_score) * 4
+
     scores = [int(p.get("final_score", 0)) for p in participants]
     total_score = sum(scores)
-    if total_score != 100000:
-        raise ValueError(f"参加者4名の持ち点合計 ({total_score:,}点) が 100,000 点と一致しません")
+    if total_score != expected_total:
+        raise ValueError(f"参加者4名の持ち点合計 ({total_score:,}点) が規定の合計点 ({expected_total:,}点) と一致しません")
 
     backup_local_db_snapshot()
 
-    ph = "?" if IS_LOCAL else "%s"
     with _db() as conn:
         c = conn.cursor()
         # 1. games テーブル更新

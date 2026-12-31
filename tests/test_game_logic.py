@@ -266,3 +266,85 @@ class TestGameLogic:
         finally:
             if original_save is not None:
                 db.save_draft = original_save
+
+    def test_build_v2_payload_multi_ron_kyotaku_and_chombo_zero_sum(self):
+        """build_v2_game_payload でダブロン供託加算とチョンボ親/子精算のゼロサムが成立すること"""
+        # 1. ダブロン + 持ち越し供託1本 + 当該局リーチ1本
+        self.setup_method()
+        gs = st.session_state.game_state
+        gs.round_history = [
+            {
+                "kyoku_name": "東1局",
+                "win_type": "ryukyoku",
+                "tenpai": ["P1", "P2", "P3", "P4"],
+                "riichi": ["P1"],
+                "furo": [],
+            },
+            {
+                "kyoku_name": "東1局",
+                "win_type": "multi_ron",
+                "winner": "P1",
+                "loser": "P3",
+                "score": 0,
+                "multi_wins": [
+                    {"winner": "P1", "points_data": {"total": 5800}},
+                    {"winner": "P2", "points_data": {"total": 3900}},
+                ],
+                "riichi": ["P4"],
+                "furo": [],
+                "tenpai": [],
+            },
+        ]
+        gs.recalculate_state()
+        payload = game_logic.build_v2_game_payload(
+            game_state=gs,
+            players=gs.players,
+            scores=gs.scores,
+            group_id="g1",
+            rule_id="r1",
+            rule_config=gs.rule_config,
+        )
+        r2_seats = {s["seat"]: s for s in payload["rounds"][1]["seats"]}
+        # P3放銃に対する頭ハネはP1（席1）。供託2本（+2000）がP1に加算される
+        assert r2_seats[1]["kyotaku_point"] == 2000
+        assert r2_seats[2]["kyotaku_point"] == 0
+        assert r2_seats[4]["kyotaku_point"] == -1000
+        # round_seats 収支の合計が最終スコア増分と完全一致する
+        for idx, p in enumerate(gs.players, start=1):
+            total_delta = sum(rd["seats"][idx - 1]["score_delta"] for rd in payload["rounds"])
+            assert gs.init_score + total_delta == gs.scores[p], f"Mismatch for {p}: {gs.init_score + total_delta} != {gs.scores[p]}"
+
+        # 2. 親チョンボ (mangan_base=8000 -> 親 -12000, 子各 +4000, 合計 0)
+        self.setup_method()
+        gs = st.session_state.game_state
+        gs.apply_chombo("P1")
+        payload_oya = game_logic.build_v2_game_payload(gs, gs.players, gs.scores, "g1", "r1", gs.rule_config)
+        seats_oya = {s["seat"]: s for s in payload_oya["rounds"][0]["seats"]}
+        assert seats_oya[1]["penalty_point"] == -12000
+        assert seats_oya[2]["penalty_point"] == 4000
+        assert seats_oya[3]["penalty_point"] == 4000
+        assert seats_oya[4]["penalty_point"] == 4000
+        assert sum(s["score_delta"] for s in seats_oya.values()) == 0
+
+        # 3. 子チョンボ (P2 -> 子 -8000, 親P1 +4000, 他子P3/P4 +2000, 合計 0)
+        self.setup_method()
+        gs = st.session_state.game_state
+        gs.apply_chombo("P2")
+        payload_ko = game_logic.build_v2_game_payload(gs, gs.players, gs.scores, "g1", "r1", gs.rule_config)
+        seats_ko = {s["seat"]: s for s in payload_ko["rounds"][0]["seats"]}
+        assert seats_ko[2]["penalty_point"] == -8000
+        assert seats_ko[1]["penalty_point"] == 4000
+        assert seats_ko[3]["penalty_point"] == 2000
+        assert seats_ko[4]["penalty_point"] == 2000
+        assert sum(s["score_delta"] for s in seats_ko.values()) == 0
+
+        # 4. pt_penalty ルールのチョンボ (点棒移動なし, is_loser=1 のみ)
+        self.setup_method()
+        gs = st.session_state.game_state
+        gs.rule_config["detail"]["chombo_rule"] = "pt_penalty"
+        gs.apply_chombo("P2")
+        payload_pt = game_logic.build_v2_game_payload(gs, gs.players, gs.scores, "g1", "r1", gs.rule_config)
+        seats_pt = {s["seat"]: s for s in payload_pt["rounds"][0]["seats"]}
+        assert all(s["penalty_point"] == 0 for s in seats_pt.values())
+        assert seats_pt[2]["is_loser"] == 1
+        assert seats_pt[1]["is_loser"] == 0

@@ -532,3 +532,68 @@ def test_round_edit_multi_ron_recalculation():
         assert len(restored_state2.round_history[0]["multi_wins"]) == 2
 
 
+def test_update_game_basic_info_rejects_duplicates_and_supports_custom_init_score():
+    """update_game_basic_info が重複メンバーを拒否し、init_score*4 の合計点検証を行うこと"""
+    with _temp_test_db():
+        m1 = db.add_member("プレイヤーA")
+        m2 = db.add_member("プレイヤーB")
+        m3 = db.add_member("プレイヤーC")
+        m4 = db.add_member("プレイヤーD")
+
+        payload = {
+            "played_at": "2026-09-10 10:00:00",
+            "rule_name_snapshot": "30000点持ちルール",
+            "rule_config_snapshot": {"basic": {"init_score": 30000}},
+            "game_mode": "simple",
+            "participants": [
+                {"seat": 1, "member_id": m1, "player_name_snapshot": "プレイヤーA", "final_score": 30000, "rank": 1, "point": 0.0, "was_group_member": 1},
+                {"seat": 2, "member_id": m2, "player_name_snapshot": "プレイヤーB", "final_score": 30000, "rank": 2, "point": 0.0, "was_group_member": 1},
+                {"seat": 3, "member_id": m3, "player_name_snapshot": "プレイヤーC", "final_score": 30000, "rank": 3, "point": 0.0, "was_group_member": 1},
+                {"seat": 4, "member_id": m4, "player_name_snapshot": "プレイヤーD", "final_score": 30000, "rank": 4, "point": 0.0, "was_group_member": 1},
+            ],
+            "rounds": [],
+        }
+        game_id = db.save_game_record(payload)
+
+        # 1. 重複メンバー拒否
+        dup_participants = [
+            {"seat": 1, "member_id": m1, "player_name_snapshot": "プレイヤーA", "final_score": 30000, "rank": 1, "point": 0.0, "was_group_member": 1},
+            {"seat": 2, "member_id": m1, "player_name_snapshot": "プレイヤーA", "final_score": 30000, "rank": 2, "point": 0.0, "was_group_member": 1},
+            {"seat": 3, "member_id": m3, "player_name_snapshot": "プレイヤーC", "final_score": 30000, "rank": 3, "point": 0.0, "was_group_member": 1},
+            {"seat": 4, "member_id": m4, "player_name_snapshot": "プレイヤーD", "final_score": 30000, "rank": 4, "point": 0.0, "was_group_member": 1},
+        ]
+        dup_rejected = False
+        try:
+            db.update_game_basic_info(game_id, "2026-09-10 12:00:00", dup_participants)
+        except ValueError as e:
+            dup_rejected = "重複" in str(e)
+        assert dup_rejected, "Duplicate members should raise ValueError"
+
+        # 2. init_score=30000 ルールで合計100,000点は拒否されること
+        wrong_total_participants = [
+            {"seat": 1, "member_id": m1, "player_name_snapshot": "プレイヤーA", "final_score": 40000, "rank": 1, "point": 0.0, "was_group_member": 1},
+            {"seat": 2, "member_id": m2, "player_name_snapshot": "プレイヤーB", "final_score": 30000, "rank": 2, "point": 0.0, "was_group_member": 1},
+            {"seat": 3, "member_id": m3, "player_name_snapshot": "プレイヤーC", "final_score": 20000, "rank": 3, "point": 0.0, "was_group_member": 1},
+            {"seat": 4, "member_id": m4, "player_name_snapshot": "プレイヤーD", "final_score": 10000, "rank": 4, "point": 0.0, "was_group_member": 1},
+        ]
+        wrong_total_rejected = False
+        try:
+            db.update_game_basic_info(game_id, "2026-09-10 12:00:00", wrong_total_participants)
+        except ValueError as e:
+            wrong_total_rejected = "120,000" in str(e)
+        assert wrong_total_rejected, "100,000 total should be rejected for init_score=30000 rule"
+
+        # 3. 合計120,000点で正常更新できること
+        valid_participants = [
+            {"seat": 1, "member_id": m1, "player_name_snapshot": "プレイヤーA", "final_score": 45000, "rank": 1, "point": 45.0, "was_group_member": 1},
+            {"seat": 2, "member_id": m2, "player_name_snapshot": "プレイヤーB", "final_score": 35000, "rank": 2, "point": 15.0, "was_group_member": 1},
+            {"seat": 3, "member_id": m3, "player_name_snapshot": "プレイヤーC", "final_score": 25000, "rank": 3, "point": -15.0, "was_group_member": 1},
+            {"seat": 4, "member_id": m4, "player_name_snapshot": "プレイヤーD", "final_score": 15000, "rank": 4, "point": -45.0, "was_group_member": 1},
+        ]
+        db.update_game_basic_info(game_id, "2026-09-10 12:00:00", valid_participants)
+        details = db.get_game_details(game_id)
+        parts = {p["player_name_snapshot"]: p for p in details["participants"]}
+        assert parts["プレイヤーA"]["final_score"] == 45000
+        assert details["played_at"] == "2026-09-10 12:00:00"
+
+

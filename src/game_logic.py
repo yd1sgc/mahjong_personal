@@ -562,11 +562,18 @@ def build_v2_game_payload(game_state, players, scores, group_id, rule_id, rule_c
                             base_p = -base_oya_pay if p == dealer_p else -base_ko_pay
                             honba_p = -honba_each
                 elif w_type == "multi_ron":
+                    loser_idx = players.index(loser) if loser in players else 0
+                    def _dist(p_name):
+                        p_idx = players.index(p_name) if p_name in players else 0
+                        return (p_idx - loser_idx) % 4
+                    closest_winner = min([wd["winner"] for wd in multi_wins], key=_dist) if multi_wins else ""
                     if any(wd.get("winner") == p for wd in multi_wins):
                         is_w = 1
                         my_win = next(wd for wd in multi_wins if wd.get("winner") == p)
                         base_p = my_win.get("points_data", {}).get("total", 0)
                         honba_p = honba * honba_pt
+                        if p == closest_winner:
+                            kyotaku_p += (r.get("starting_riichi_sticks", 0) + len(riichi_list)) * riichi_pt
                     elif p == loser:
                         is_l = 1
                         tot_win = sum(wd.get("points_data", {}).get("total", 0) for wd in multi_wins)
@@ -579,13 +586,22 @@ def build_v2_game_payload(game_state, players, scores, group_id, rule_id, rule_c
                         bappu = detail_cfg.get("noten_bappu_pt", 3000)
                         pen_p = (bappu // n_t) if is_t else -(bappu // n_n)
                 elif w_type == "chombo":
+                    chombo_rule = detail_cfg.get("chombo_rule", "mangan_pay")
                     if p == winner:
                         is_l = 1
+                    if chombo_rule == "mangan_pay":
                         m_base = detail_cfg.get("mangan_base_pt", 8000)
-                        pen_p = -m_base
-                    else:
-                        m_base = detail_cfg.get("mangan_base_pt", 8000)
-                        pen_p = m_base // 3
+                        oya_pay = m_base // 2
+                        ko_pay = m_base // 4
+                        if winner == dealer_p:
+                            pen_p = -(oya_pay * 3) if p == winner else oya_pay
+                        else:
+                            if p == winner:
+                                pen_p = -(oya_pay + ko_pay * 2)
+                            elif p == dealer_p:
+                                pen_p = oya_pay
+                            else:
+                                pen_p = ko_pay
 
                 score_delta = base_p + honba_p + kyotaku_p + pen_p
                 seats_payload.append({
