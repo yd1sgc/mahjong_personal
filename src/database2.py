@@ -1435,10 +1435,10 @@ def pull_masters_from_remote():
     if not IS_LOCAL:
         return {"members": 0, "groups": 0, "rules": 0}
 
-    r_mems = _sb_fetch_all("members", select="member_id,member_name,is_guest,is_archived,created_at")
-    r_groups = _sb_fetch_all("groups", select="group_id,display_id,group_name,default_rule_id,is_archived")
-    r_gms = _sb_fetch_all("group_memberships", select="group_id,member_id,joined_at")
-    r_rules = _sb_fetch_all("rule_templates", select="rule_id,name,kind,version,config_json,is_archived")
+    r_mems = _sb_fetch_all("members", select="member_id,member_name,is_guest,is_archived,created_at", order="member_id.asc")
+    r_groups = _sb_fetch_all("groups", select="group_id,display_id,group_name,default_rule_id,is_archived", order="group_id.asc")
+    r_gms = _sb_fetch_all("group_memberships", select="group_id,member_id,joined_at", order="group_id.asc,member_id.asc")
+    r_rules = _sb_fetch_all("rule_templates", select="rule_id,name,kind,version,config_json,is_archived", order="rule_id.asc")
 
     with _local_db() as conn:
         lc = conn.cursor()
@@ -1490,7 +1490,7 @@ def sync_masters():
         return {"members": 0, "groups": 0, "rules": 0}
 
     # 1. members マージ
-    r_mems = _sb_fetch_all("members", select="member_id,member_name,is_guest,is_archived,created_at")
+    r_mems = _sb_fetch_all("members", select="member_id,member_name,is_guest,is_archived,created_at", order="member_id.asc")
     with _local_db() as conn:
         lc = conn.cursor()
         for m in r_mems:
@@ -1511,7 +1511,7 @@ def sync_masters():
         _sb_request("members", method="POST", payload=l_mems, extra_headers={"Prefer": "resolution=merge-duplicates"})
 
     # 2. groups マージ
-    r_groups = _sb_fetch_all("groups", select="group_id,display_id,group_name,default_rule_id,is_archived")
+    r_groups = _sb_fetch_all("groups", select="group_id,display_id,group_name,default_rule_id,is_archived", order="group_id.asc")
     with _local_db() as conn:
         lc = conn.cursor()
         for g in r_groups:
@@ -1533,7 +1533,7 @@ def sync_masters():
         _sb_request("groups", method="POST", payload=l_groups, extra_headers={"Prefer": "resolution=merge-duplicates"})
 
     # 3. group_memberships マージ
-    r_gms = _sb_fetch_all("group_memberships", select="group_id,member_id,joined_at")
+    r_gms = _sb_fetch_all("group_memberships", select="group_id,member_id,joined_at", order="group_id.asc,member_id.asc")
     with _local_db() as conn:
         lc = conn.cursor()
         for gm in r_gms:
@@ -1552,7 +1552,7 @@ def sync_masters():
         _sb_request("group_memberships", method="POST", payload=l_gms, extra_headers={"Prefer": "resolution=ignore-duplicates"})
 
     # 4. rule_templates マージ
-    r_rules = _sb_fetch_all("rule_templates", select="rule_id,name,kind,version,config_json,is_archived")
+    r_rules = _sb_fetch_all("rule_templates", select="rule_id,name,kind,version,config_json,is_archived", order="rule_id.asc")
     with _local_db() as conn:
         lc = conn.cursor()
         for r in r_rules:
@@ -1592,14 +1592,14 @@ def pull_games_from_remote(auto_backup: bool = True):
     if not IS_LOCAL:
         return 0
 
-    remote_games = _sb_fetch_all("games")
+    remote_games = _sb_fetch_all("games", order="game_id.asc")
     if not remote_games:
         return 0
 
-    remote_parts = _sb_fetch_all("game_participants")
-    remote_rounds = _sb_fetch_all("rounds", order="round_index.asc")
-    remote_seats = _sb_fetch_all("round_seats", order="seat.asc")
-    remote_yakuman = _sb_fetch_all("yakuman_records")
+    remote_parts = _sb_fetch_all("game_participants", order="game_id.asc,seat.asc")
+    remote_rounds = _sb_fetch_all("rounds", order="round_index.asc,round_id.asc")
+    remote_seats = _sb_fetch_all("round_seats", order="round_id.asc,seat.asc")
+    remote_yakuman = _sb_fetch_all("yakuman_records", order="id.asc")
 
     parts_by_game = {}
     for p in remote_parts:

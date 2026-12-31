@@ -389,3 +389,64 @@ def test_offline_connectivity_check_returns_false_fast():
     """オフラインや設定未初期化時に check_connectivity() が例外を投げずに False を返すこと"""
     with patch("database2._sb_request", side_effect=RuntimeError("offline")):
         assert db.check_connectivity(timeout=1) is False
+
+
+def test_pull_uses_deterministic_primary_key_ordering():
+    """Pull 時の _sb_fetch_all 呼び出しが主キーを含む決定的なソート順を指定していること"""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        db_path = _setup_temp_local_db(tmp_dir)
+        remote_gid = db.generate_uuid7()
+
+        remote_tables = {
+            "games": [{
+                "game_id": remote_gid,
+                "played_at": "2026-12-30 12:00:00",
+                "group_id": "all",
+                "rule_name_snapshot": "Mリーグ",
+                "rule_config_snapshot": {},
+                "game_mode": "detail",
+            }],
+            "game_participants": [],
+            "rounds": [],
+            "round_seats": [],
+            "yakuman_records": [],
+            "members": [],
+            "groups": [],
+            "group_memberships": [],
+            "rule_templates": [],
+        }
+
+        game_orders = {}
+        master_orders = {}
+
+        def make_fake_fetch(store):
+            def fake_fetch(table_name, select="*", order=None):
+                store[table_name] = order
+                return remote_tables.get(table_name, [])
+            return fake_fetch
+
+        with patch("database2.IS_LOCAL", True), \
+             patch("database2.SQLITE_PATH", db_path), \
+             patch("database2._sb_fetch_all", side_effect=make_fake_fetch(game_orders)):
+            pulled = db.pull_games_from_remote(auto_backup=False)
+            assert pulled == 1
+
+        assert game_orders == {
+            "games": "game_id.asc",
+            "game_participants": "game_id.asc,seat.asc",
+            "rounds": "round_index.asc,round_id.asc",
+            "round_seats": "round_id.asc,seat.asc",
+            "yakuman_records": "id.asc",
+        }, f"Unexpected game fetch ordering: {game_orders}"
+
+        with patch("database2.IS_LOCAL", True), \
+             patch("database2.SQLITE_PATH", db_path), \
+             patch("database2._sb_fetch_all", side_effect=make_fake_fetch(master_orders)):
+            db.pull_masters_from_remote()
+
+        assert master_orders == {
+            "members": "member_id.asc",
+            "groups": "group_id.asc",
+            "group_memberships": "group_id.asc,member_id.asc",
+            "rule_templates": "rule_id.asc",
+        }, f"Unexpected master fetch ordering: {master_orders}"

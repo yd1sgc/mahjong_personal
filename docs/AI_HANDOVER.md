@@ -27,6 +27,11 @@
 - 本アプリは別Webアプリ移行後の「オフライン（Wi-Fi無し環境）予備記録」および「データバックアップ用」として運用中。
 
 # TODO (Next Actions)
+- [x] オンラインバックアップ取り込みおよび `_sb_fetch_all` ページネーション順序バグ修正
+  - [x] `src/database2.py`: `pull_games_from_remote` / `pull_masters_from_remote` / `sync_masters` の `_sb_fetch_all` 呼び出しに主キーを含む決定的な `order` を指定
+  - [x] `tests/test_supabase_sync.py`: Pull 時の決定的ソート順指定を検証する回帰テストを追加
+  - [x] `pull_backup_from_remote()` によるオンラインデータ取り込みおよび差分0件検証
+  - [x] 全テスト（`tests/run_tests.py`）0 failed 確認
 - [x] オフライン予備記録・バックアップ用途向けリファクタリング（案A: Pull/Push分離）
   - [x] `app.py`: 完全ローカルデフォルト化、`secrets.toml` 不在時の例外回避、起動時ブロッキング通信チェック廃止
   - [x] `src/database2.py`: `pull_masters_from_remote` / `pull_backup_from_remote`（リモート無変更）新設、Pull時のローカル未送信（`is_synced=0`）上書き保護、`check_connectivity` 短タイムアウト化
@@ -82,6 +87,7 @@
   - [x] tests/run_tests.py の実行確認（全件PASS）
 
 # Changelog (Recent History)
+- 2026-12-31: オンライン（Supabase）からのバックアップ取り込み（`pull_backup_from_remote()`）と、`_sb_fetch_all` ページネーション順序バグの修正を実施。(1) `src/database2.py`: `round_seats`（3,808行）等の `OFFSET` ページネーションで主キーを含まないソート順が原因となり `UNIQUE constraint failed: round_seats.round_id, round_seats.seat` が発生していたため、`pull_games_from_remote` / `pull_masters_from_remote` / `sync_masters` の全 `_sb_fetch_all` 呼び出しに主キーを含む決定的 `order` を指定。(2) `tests/test_supabase_sync.py`: Pull 時の決定的ソート順指定を検証する回帰テスト（`test_pull_uses_deterministic_primary_key_ordering`）を追加。(3) `pull_backup_from_remote()` をリモート無変更（GETのみ）で実行し、事前スナップショット（`archive/db/backup_before_edit_20261231_140219.db`）退避のうえ86試合（新規45件・修正反映13件）・マスタ（members=21, groups=4, group_memberships=19, rule_templates=8）を取り込み。ローカル総対局335件（同期済み86件・ローカル限定249件・未送信0件）、`round_seats` 3,808行一致、`yakuman_records` 5件維持、リモート86試合との差分0件を確認。(4) `tests/run_tests.py` 全70件 PASS（0 failed）を確認。
 - 2026-12-04: オフライン（Wi-Fi無し環境）予備記録およびデータバックアップ用途向けにリファクタリング（案A: Pull/Push分離）を実施。(1) `app.py`: デフォルト完全ローカル起動化、`st.secrets` 例外安全化、起動時のブロッキング通信チェック（最大23秒待ち）を廃止。(2) `src/database2.py`: リモート無変更のバックアップ専用取得API（`pull_masters_from_remote`, `pull_backup_from_remote`）を新設、Pull時にローカル未送信（`sync_target=1 AND is_synced=0`）の対局を上書き保護および事前自動スナップショット取得を追加、`check_connectivity` を短タイムアウト（3秒）REST API 単独判定へ簡素化。(3) `src/views/data_manage.py`: SQLite DBファイルの直接ダウンロード・手動スナップショット退避ボタンを追加、Pull（バックアップ取得）とPush（未送信対局送信）の操作を分離、下部「戻る」ボタンの遷移先バグ（`setup`→`home`）を修正。(4) `tests/test_supabase_sync.py`: 旧 `psycopg2` モックにより全滅していた4テストを REST API モックへ修復し、Pull未送信保護・ReadOnlyバックアップ・Push前ゼロサムインターロック・オフライン疎通チェックの4テストを追加。`tests/run_tests.py` 全69件 ALL PASS（0 failed）およびオフライン環境での Streamlit 画面描画（Home / DataManage / Stats）を確認。
 - 2026-09-24: コミット `ff8d92e` にて、対局編集環境の整備・役満引継ぎ・Supabase REST API同期移行およびPush前安全性インターロックを実装。
 - 2026-09-18: 誤同期テストデータ（2026-09-18 オッチャン、リョウト、マサキ、ユウダイ 各+0.0pt、game_id: `f30c5a5d-3672-4056-86da-df973ac5d368`）をローカルDBおよびオンラインDB（Supabase）から完全削除。(1) `src/database2.py`: `delete_game` 関数に `yakuman_records` 削除処理を追加。(2) ローカルDB事前スナップショット（`archive/db/backup_before_edit_20260918_230917.db`）を自動作成。(3) ローカル・リモート双方の当該ゲームレコードおよび子レコード（participants, rounds, round_seats）を不可分削除（残存0件確認）。tests/run_tests.py 全65件 ALL PASS を確認。
